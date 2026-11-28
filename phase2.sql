@@ -446,4 +446,225 @@ order by column_name
 -- distribution skewness or identify erroneous outliers.
 
 
+---- Invalid values ----
+
+select 
+	column_name,
+	count(*) as total_records,
+	count(*) filter (
+		where 
+			(column_name in ('quantity', 'unit_price', 'unit_cost') 
+				and column_value::numeric <= 0) 
+		or (column_name = ('discount_percent') 
+				and column_value::numeric not between 0 and 100)
+				
+					) as invalid_count,
+	round(count(*) filter (
+		where 
+			(column_name in ('quantity', 'unit_price', 'unit_cost') 
+				and column_value::numeric <= 0) 
+		or (column_name = ('discount_percent') 
+				and column_value::numeric not between 0 and 100)
+				
+					) * 100.0 / count(*),2) as invalid_percentage
+from retail_sales_project.retail_sales t
+cross join lateral
+	jsonb_each_text(to_jsonb(t))
+	j(column_name, column_value)
+where column_name in ('quantity', 'unit_price', 'unit_cost', 'discount_percent')
+group by column_name
+order by column_name
+;
+
+-- All discount percentages fall within 0-100%.
+-- Results reconcile with descriptive statistics.
+
+-- Business Implications:
+-- No individual numeric range violations were
+-- identified that could directly compromise
+-- revenue, cost, or sales volume calculations.
+-- Valid numeric ranges do not guarantee accurate
+-- values or consistent relationships between fields.
+
+-- Recommended Actions:
+-- No numeric range corrections are currently required.
+-- Consider implementing CHECK constraints in the
+-- final cleaned table.
+-- Proceed with statistical outlier detection.
+-- Assess cross-field business logic separately.
+
+-- Limitations:
+-- Validation is based on proposed business rules.
+-- Assessment includes known exact duplicates.
+-- Valid numeric values may still contain anomalies.
+
+---- Statistical outlier detection ----
+
+with quartile_ranges as (
+	select 
+		column_name,
+		PERCENTILE_CONT(0.25) within group (order by column_value::numeric) as q1,
+		PERCENTILE_CONT(0.75) within group (order by column_value::numeric) as q3
+	from retail_sales_project.retail_sales t
+	cross join lateral
+		jsonb_each_text(to_jsonb(t))
+		j(column_name, column_value)
+	where column_name in ('quantity', 'unit_price', 'unit_cost', 'discount_percent')
+	group by column_name
+)
+
+select *, q3 - q1 as iqr
+from quartile_ranges
+order by iqr desc, column_name
+;
+
+-- Findings:
+-- Unit price has an IQR of 177.00.
+-- Unit cost has an IQR of 109.00.
+-- Discount percentage has an IQR of 15.00 percentage points.
+-- Quantity has an IQR of 2 units.
+-- Unit price and unit cost exhibit long upper ranges
+-- relative to their central distributions.
+
+-- Business Implications:
+-- Higher-priced products may contribute substantially
+-- to variability in revenue and cost metrics.
+-- Potential statistical outliers require further
+-- investigation before any cleaning decisions.
+
+-- Recommended Actions:
+-- Calculate lower and upper outlier boundaries
+-- using the 1.5 IQR method.
+-- Investigate observations outside these boundaries.
+-- Retain legitimate high-value products.
+	
+---- outlier boundaries ----
+
+with quartile_ranges as (
+	select 
+		column_name,
+		PERCENTILE_CONT(0.25) within group (order by column_value::numeric) as q1,
+		PERCENTILE_CONT(0.75) within group (order by column_value::numeric) as q3
+	from retail_sales_project.retail_sales t
+	cross join lateral
+		jsonb_each_text(to_jsonb(t))
+		j(column_name, column_value)
+	where column_name in ('quantity', 'unit_price', 'unit_cost', 'discount_percent')
+	group by column_name
+)
+
+select 
+	*, 
+	q3 - q1 as iqr, 
+	q1 - 1.5 * (q3 - q1) as lower_bounds, 
+	q3 + 1.5 * (q3 - q1) as upper_bounds
+from quartile_ranges
+order by column_name
+;
+
+-- Findings:
+-- Outlier boundaries were calculated for all four
+-- numeric fields using the 1.5 IQR method.
+-- Discount percentage and quantity remain within
+-- their respective statistical boundaries.
+-- Unit cost exceeds its upper boundary of 278.50,
+-- with an observed maximum of 530.00.
+-- Unit price exceeds its upper boundary of 454.50,
+-- with an observed maximum of 799.00.
+-- No lower-bound outliers are indicated.
+
+-- Business Implications:
+-- High-value products may disproportionately
+-- influence average-based financial metrics.
+-- Statistical outliers may represent legitimate
+-- differences in product pricing and costs.
+
+-- Recommended Actions:
+-- Quantify observations outside the IQR boundaries.
+-- Investigate flagged observations at the product level.
+-- Do not remove outliers without business justification.
+
+-- Limitations:
+-- Boundaries are calculated across all products.
+-- Product-specific pricing differences are not considered.
+-- Statistics include previously identified exact duplicates.
+
+
+---- Statistical Outlier Results ----
+
+with numeric_values as(
+	select 
+		column_name,
+		column_value::numeric as numeric_value
+	from retail_sales_project.retail_sales t
+	cross join lateral
+		jsonb_each_text(to_jsonb(t))
+		j(column_name, column_value)
+	where column_name in ('quantity', 'unit_price', 'unit_cost', 'discount_percent')
+	
+	
+),
+
+quartile_ranges as (
+	select 
+		column_name,
+		PERCENTILE_CONT(0.25) within group (order by numeric_value) as q1,
+		PERCENTILE_CONT(0.75) within group (order by numeric_value) as q3
+	from numeric_values
+	group by column_name
+),
+
+outlier_boundaries as (
+
+select *, 
+	q3 - q1 as iqr, 
+	q1 - 1.5 * (q3 - q1) as lower_bounds, 
+	q3 + 1.5 * (q3 - q1) as upper_bounds 
+from quartile_ranges
+
+)
+
+select 
+o.column_name,
+count(*) as total_records,
+count(*) filter (where numeric_value NOT BETWEEN lower_bounds AND upper_bounds) as outlier_count,
+round(count(*) filter (where numeric_value NOT BETWEEN lower_bounds AND upper_bounds) * 100.0 / count(*),2) as outlier_percentage
+from outlier_boundaries as o
+inner join numeric_values as n
+on o.column_name = n.column_name
+group by o.column_name
+order by outlier_percentage desc, o.column_name asc
+
+-- Findings:
+-- A total of 2,000 numeric observations were assessed
+-- using the 1.5 IQR method.
+-- Unit_cost contains 52 statistical outliers (10.40%).
+-- Unit_price contains 52 statistical outliers (10.40%).
+-- No outliers were identified in quantity or discount_percent.
+-- A total of 104 outlier field values were identified,
+-- representing 5.20% of assessed numeric observations.
+-- All identified outliers exceed their upper boundaries.
+
+-- Business Implications:
+-- High-value products may influence average-based
+-- revenue and cost metrics.
+-- Identical outlier counts for unit price and unit cost
+-- suggest a potential relationship between flagged values.
+-- Statistical outliers do not necessarily represent
+-- erroneous transactions.
+
+-- Recommended Actions:
+-- Investigate flagged transactions at the product level.
+-- Determine whether price and cost outliers occur
+-- within the same records.
+-- Validate pricing consistency within individual products.
+-- Retain legitimate high-value transactions.
+
+-- Limitations:
+-- Outlier boundaries are calculated across all products.
+-- The assessment includes known exact duplicates.
+-- Outlier counts represent field values rather than
+-- unique transactions.
+
+
 
