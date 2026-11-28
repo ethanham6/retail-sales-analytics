@@ -634,6 +634,7 @@ inner join numeric_values as n
 on o.column_name = n.column_name
 group by o.column_name
 order by outlier_percentage desc, o.column_name asc
+;
 
 -- Findings:
 -- A total of 2,000 numeric observations were assessed
@@ -666,5 +667,292 @@ order by outlier_percentage desc, o.column_name asc
 -- Outlier counts represent field values rather than
 -- unique transactions.
 
+---- identify affected outlier products ----
+
+select order_id, product_name, product_category, unit_price, unit_cost
+from retail_sales_project.retail_sales
+where unit_price > 454.50
+or unit_cost > 278.50
+order by product_name
+;
+
+-- Findings:
+-- All 52 flagged records belong to the Laptop product
+-- within the Electronics category.
+-- All flagged records have a unit price of 799.00
+-- and a unit cost of 530.00.
+-- Unit price and unit cost outliers occur within
+-- the same 52 records.
+-- Outlier investigation reconciles with the
+-- previous IQR assessment.
+-- Laptop unit gross profit before discounts is 269.00.
+
+-- Business Implications:
+-- Statistical outliers appear to reflect legitimate
+-- differences in product pricing rather than errors.
+-- Removing these records could materially understate
+-- revenue, profit, and electronics sales performance.
+
+-- Recommended Actions:
+-- Retain all 52 flagged records.
+-- Validate pricing and cost consistency across products.
+-- Avoid removing observations solely because they
+-- exceed statistical outlier boundaries.
+
+-- Limitations:
+-- Pricing accuracy has not been independently
+-- verified against an external product catalog.
+
+---- Product-Level Pricing Consistency Results ----
+
+select 
+	lower(trim(product_name)) as cleaned_product_name, 
+	count(*) as total_records,
+	count(distinct unit_price) as distinct_prices,
+	count(distinct unit_cost) as distinct_costs,
+	min(unit_price) as min_price,
+	max(unit_price) as max_price,
+	min(unit_cost) as min_cost,
+	max(unit_cost) as max_cost
+from retail_sales_project.retail_sales
+group by cleaned_product_name
+order by cleaned_product_name
+;
+
+-- Findings:
+-- A total of 12 normalized products were assessed
+-- across 500 records.
+-- All products have exactly one distinct unit price
+-- and one distinct unit cost.
+-- Minimum and maximum prices are identical within
+-- each product group.
+-- Minimum and maximum costs are identical within
+-- each product group.
+-- All 52 laptop records have a consistent unit price
+-- of 799.00 and unit cost of 530.00.
+-- Results reconcile with previous categorical
+-- and statistical outlier assessments.
+
+-- Business Implications:
+-- Consistent product pricing supports reliable
+-- revenue, cost, and profitability calculations.
+-- Laptop outliers appear to reflect legitimate
+-- product-level pricing differences rather than
+-- inconsistent transaction values.
+
+-- Recommended Actions:
+-- Retain all existing unit prices and unit costs.
+-- Retain the 52 statistically flagged laptop records.
+-- No product-level pricing corrections are recommended
+-- based on the current assessment.
+
+-- Limitations:
+-- Internal pricing consistency does not independently
+-- establish pricing accuracy.
+-- No external product catalog is available for validation.
+-- Assessment includes previously identified duplicates.
+
+---- Phase 2.7 — Date Validity and Consistency -----
+
+---- Phase 2.7.1 — Date Range and Validity -----
+
+select 
+	count(*) as total_records, 
+	min(order_date) as earliest_date,
+	max(order_date) as latest_date,
+	count(distinct order_date) as distinct_dates, 
+	count(*) filter (where order_date > current_date) as future_date_count,
+	COUNT(*) FILTER (
+    WHERE order_date NOT BETWEEN
+        DATE '2025-01-01' AND DATE '2025-12-31'
+) AS outside_period_count
+from retail_sales_project.retail_sales
+;
+
+-- Findings:
+-- All 500 records were assessed for date validity.
+-- Earliest transaction date: 2025-01-01.
+-- Latest transaction date: 2025-12-31.
+-- A total of 259 distinct transaction dates were identified.
+-- No future-dated transactions were identified.
+-- No transactions fall outside the expected 2025
+-- reporting period.
+-- Transaction dates cover 70.96% of calendar days,
+-- leaving 106 days without recorded transactions.
+
+-- Business Implications:
+-- Transaction dates support annual and monthly
+-- performance analysis for 2025.
+-- Days without recorded transactions may affect
+-- daily sales averages and time-series analysis.
+
+-- Recommended Actions:
+-- Retain existing transaction dates.
+-- Assess monthly transaction distribution.
+-- Investigate potential gaps in date coverage.
+
+-- Limitations:
+-- The expected reporting period is assumed to be 2025.
+-- Days without transactions do not necessarily
+-- indicate missing data.
+-- Assessment includes known exact duplicates.	
+	
+---- Phase 2.7.2 — Monthly Record Distribution ----
+
+select 
+	date_trunc('month', order_date)::date as month, 
+	count(*) as total_records,
+	count(distinct order_id) as distinct_orders,
+	count(distinct order_date) as active_days,
+	round(COUNT(*) * 100.0 / SUM(COUNT(*)) OVER(),2)  as record_percentage
+from retail_sales_project.retail_sales
+group by month
+order by month
+;
+
+-- Findings:
+-- All 12 months of 2025 contain transaction records.
+-- Monthly record counts range from 35 to 55.
+-- May has the highest record count of 55 (11.00%).
+-- January, April, and July have the lowest record
+-- counts of 35 each (7.00%).
+-- Monthly active days range from 20 to 25.
+-- Monthly totals reconcile to 500 records,
+-- 495 distinct orders, and 259 active days.
+-- Five additional duplicate records are distributed
+-- across March, September, October, and December.
+-- Results reconcile with previous assessments.
+
+-- Business Implications:
+-- Complete monthly coverage supports monthly
+-- financial reporting and trend analysis.
+-- Duplicate records may inflate financial metrics
+-- in the four affected months.
+-- No obvious monthly coverage gaps were identified.
+
+-- Recommended Actions:
+-- Retain the existing transaction dates.
+-- Remove confirmed erroneous duplicates during Phase 3.
+-- Investigate daily date coverage.
+-- Revalidate monthly totals following data cleaning.
+
+-- Limitations:
+-- Monthly record counts do not measure revenue
+-- or profitability performance.
+-- One year of data is insufficient to establish
+-- recurring seasonal patterns.
+-- Complete monthly coverage does not guarantee
+-- complete daily transaction collection.	
+	
+	
+---- Phase 2.7.3 — Date Coverage and Potential Gaps ----
+
+with calendar_dates as (
+	select 
+		generate_series (
+			DATE '2025-01-01',
+    		DATE '2025-12-31',
+    		INTERVAL '1 day'
+		)::DATE AS calendar_date
+
+),
+
+transaction_dates as (
+
+select distinct order_date
+from retail_sales_project.retail_sales
+
+)
+
+select calendar_date
+from calendar_dates 
+left join transaction_dates 
+on calendar_date = order_date
+where order_date is null
+order by calendar_date
+;
+
+-- Findings:
+-- Generated all 365 calendar dates for 2025.
+-- Identified 106 dates without recorded transactions.
+-- A total of 259 dates contain recorded transactions.
+-- Active date coverage is 70.96%.
+-- Dates without transactions account for 29.04%.
+-- Results reconcile with the previous date assessment.
+
+-- Business Implications:
+-- Dates without transactions may affect daily
+-- averages and time-series analysis.
+-- Calendar tables can support continuous time-based
+-- reporting in SQL and Power BI.
+
+-- Recommended Actions:
+-- Retain existing transaction dates.
+-- Do not fabricate transactions for inactive dates.
+-- Consider creating a calendar dimension during
+-- the data modeling phase.
+
+-- Limitations:
+-- No store operating schedules or external transaction
+-- records are available to verify daily completeness.
+-- Dates without transactions are not confirmed errors.
+
+---- Phase 2.8 — Business Logic and Financial Validation ----
+
+-- Objective: 
+	-- Determine whether relationships between numeric fields 
+	-- are financially reasonable and consistent with expected retail business operations.
+	
+---- Phase 2.8.1 — Unit Price versus Unit Cost ----	
+	
+select 
+	count(*) as total_records,
+	count(*) filter (where unit_price > unit_cost) as above_cost_count,
+	count(*) filter (where unit_price = unit_cost) as equal_cost_count,
+	count(*) filter (where unit_price < unit_cost) as below_cost_count,
+	round(count(*) filter (where unit_price < unit_cost) * 100.0 / count(*),2) as below_cost_percentage
+from retail_sales_project.retail_sales
+;
+
+-- Findings:
+-- All 500 records were assessed.
+-- All records have a unit price greater than unit cost.
+-- No records are priced at or below unit cost.
+-- Below-cost percentage is 0.00%.
+-- Results reconcile with the product-level
+-- pricing consistency assessment.
+
+-- Business Implications:
+-- All transactions generate positive gross profit
+-- before discounts.
+-- Discounts may reduce or eliminate profitability.
+
+-- Recommended Actions:
+-- Retain existing unit prices and unit costs.
+-- Evaluate profitability after applying discounts.
+-- No pricing corrections are currently recommended.
+
+-- Limitations:
+-- Assessment excludes discounts and operating expenses.
+-- Results include previously identified exact duplicates.
+
+---- Phase 2.8.2 — Revenue and Discount Calculations ----
 
 
+select 
+	order_id,
+	product_name,
+	quantity,
+	unit_price,
+	unit_cost,
+	discount_percent,
+	quantity * unit_price as gross_revenue,
+	(quantity * unit_price) * (discount_percent / 100) as discount_amount,
+	(quantity * unit_price) - ((quantity * unit_price) * (discount_percent / 100)) as net_revenue,
+	quantity * unit_cost as COGS,
+	((quantity * unit_price) - ((quantity * unit_price) * (discount_percent / 100))) - (quantity * unit_cost) as gross_profit
+	from retail_sales_project.retail_sales
+	order by product_name
+	
+
+	
