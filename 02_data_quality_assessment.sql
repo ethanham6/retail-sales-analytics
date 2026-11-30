@@ -939,6 +939,9 @@ from retail_sales_project.retail_sales
 ---- Phase 2.8.2 — Revenue and Discount Calculations ----
 
 
+
+with base_financials as (
+
 select 
 	order_id,
 	product_name,
@@ -948,11 +951,665 @@ select
 	discount_percent,
 	quantity * unit_price as gross_revenue,
 	(quantity * unit_price) * (discount_percent / 100) as discount_amount,
-	(quantity * unit_price) - ((quantity * unit_price) * (discount_percent / 100)) as net_revenue,
-	quantity * unit_cost as COGS,
-	((quantity * unit_price) - ((quantity * unit_price) * (discount_percent / 100))) - (quantity * unit_cost) as gross_profit
-	from retail_sales_project.retail_sales
-	order by product_name
+	quantity * unit_cost as cogs
+from retail_sales_project.retail_sales
+
+),
+
+revenue_calculations as (
+
+select 
+	*, gross_revenue - discount_amount as net_revenue
+from base_financials
 	
+)
+
+select 
+	*, 
+	net_revenue - cogs as gross_profit
+from revenue_calculations
+order by product_name
+
+;
 
 	
+-- Findings:
+-- Derived transaction-level financial metrics using
+-- sequential CTEs.
+-- Calculated gross revenue, discount amount,
+-- net revenue, COGS, and gross profit.
+-- Reviewed 10 sample records for calculation accuracy.
+-- Manually validated order ID 407 against SQL results.
+-- Calculated values reconcile for the reviewed records.
+
+-- Business Implications:
+-- Derived financial metrics provide a foundation
+-- for revenue and profitability analysis.
+-- Consistent calculation logic reduces the risk
+-- of inaccurate financial reporting.
+
+-- Recommended Actions:
+-- Retain the CTE-based calculation structure.
+-- Preserve intermediate calculation precision.
+-- Round final monetary outputs where appropriate.
+-- Perform full-dataset financial validation.
+
+-- Limitations:
+-- Validation currently covers sample records only.
+-- Total returned record count has not been confirmed.
+-- Financial metrics have not been independently
+-- reconciled against external accounting records.
+-- Known duplicate records remain in the dataset.
+
+
+---- Phase 2.8.3 — Financial and Gross Profit Validation ----
+
+
+with base_financials as (
+
+select 
+	order_id,
+	product_name,
+	quantity,
+	unit_price,
+	unit_cost,
+	discount_percent,
+	quantity * unit_price as gross_revenue,
+	(quantity * unit_price) * (discount_percent / 100) as discount_amount,
+	quantity * unit_cost as cogs
+from retail_sales_project.retail_sales
+
+),
+
+revenue_calculations as (
+
+select 
+	*, gross_revenue - discount_amount as net_revenue
+from base_financials
+	
+),
+
+
+all_calulations as (
+select 
+	*, 
+	net_revenue - cogs as gross_profit
+from revenue_calculations
+
+)
+
+select 
+	count (*) as total_records, 
+	count (*) filter (where gross_revenue <= 0) as invalid_gross_revenue_count,
+	count (*) filter (where discount_amount < 0 or discount_amount > gross_revenue) as invalid_discount_count,
+	count (*) filter (where net_revenue < 0 or net_revenue > gross_revenue) as invalid_net_revenue_count,
+	count (*) filter (where cogs <= 0) as invalid_cogs_count,
+	count (*) filter (where gross_profit > 0) as profitable_count,
+	count (*) filter (where gross_profit = 0) as break_even_count,
+	count (*) filter (where gross_profit < 0) as unprofitable_count,
+	round((count (*) filter (where gross_profit < 0)) * 100.0 / count(*),2) as unprofitable_percentage
+from all_calulations
+	
+;
+
+-- Findings:
+-- All 500 records were assessed for financial validity.
+-- No invalid gross revenue amounts were identified.
+-- No invalid discount amounts were identified.
+-- No invalid net revenue amounts were identified.
+-- No invalid COGS amounts were identified.
+-- All 500 records generate positive gross profit
+-- after applying discounts.
+-- No break-even or unprofitable records were identified.
+-- The unprofitable percentage is 0.00%.
+-- Profitability classifications reconcile with
+-- the total record count.
+
+-- Business Implications:
+-- Calculated financial metrics satisfy the defined
+-- business validation rules.
+-- Recorded discounts do not eliminate gross profitability.
+-- Positive gross profit supports revenue and
+-- profitability analysis but does not guarantee
+-- overall business profitability.
+
+-- Recommended Actions:
+-- Retain existing financial input values.
+-- Retain the established financial calculation logic.
+-- Proceed with gross profit margin assessment.
+-- Revalidate financial metrics following deduplication.
+
+-- Limitations:
+-- Operating expenses and taxes are not included.
+-- Financial metrics have not been independently
+-- reconciled against accounting records.
+-- Assessment includes five known exact duplicates.
+
+---- Phase 2.8.4 — Gross Profit Margin Validation ----
+
+
+with base_financials as (
+
+select 
+	order_id,
+	product_name,
+	quantity,
+	unit_price,
+	unit_cost,
+	discount_percent,
+	quantity * unit_price as gross_revenue,
+	(quantity * unit_price) * (discount_percent / 100) as discount_amount,
+	quantity * unit_cost as cogs
+from retail_sales_project.retail_sales
+
+),
+
+revenue_calculations as (
+
+select 
+	*, gross_revenue - discount_amount as net_revenue
+from base_financials
+	
+),
+
+
+all_calulations as (
+select 
+	*, 
+	net_revenue - cogs as gross_profit
+from revenue_calculations
+
+),
+
+margin_calculations as (
+
+select 
+	*,
+	gross_profit * 100.0 / nullif(net_revenue,0) as gross_profit_margin
+from all_calulations
+)
+
+select 
+	count(*) as total_records,
+	min (gross_profit_margin) as min_margin,
+	max (gross_profit_margin) as max_margin,
+	avg (gross_profit_margin) as avg_margin,
+	percentile_cont(0.5) within group (order by gross_profit_margin)::numeric  as median_margin,
+	count(*) filter (where gross_profit_margin > 100.0) as above_100_margin_count,
+	count(*) filter (where gross_profit_margin < 0) as negative_margin_count,
+	count(*) filter (where gross_profit_margin is null) as undefined_margin_count
+from margin_calculations
+	
+	
+-- Findings:
+-- Gross profit margins were assessed across 500 records.
+-- Minimum gross profit margin: 17.08%.
+-- Maximum gross profit margin: 66.67%.
+-- Average transaction margin: 44.67%.
+-- Median transaction margin: 41.33%.
+-- No negative margins were identified.
+-- No margins above 100% were identified.
+-- No undefined margins were identified.
+-- All records generate positive gross profit margins.
+
+-- Business Implications:
+-- Transaction-level profitability varies substantially.
+-- All records retain positive gross profit after
+-- discounts and cost of goods sold.
+-- Average transaction margin should not be interpreted
+-- as the overall business gross profit margin.
+
+-- Recommended Actions:
+-- Retain existing financial input values.
+-- Preserve NULLIF() for division-by-zero protection.
+-- Calculate revenue-weighted gross profit margin
+-- for overall business performance reporting.
+-- Revalidate margins following deduplication.
+
+-- Limitations:
+-- Assessment includes known exact duplicate records.
+-- Operating expenses and taxes are excluded.
+-- Financial metrics have not been independently
+-- reconciled against external accounting records.	
+	
+	
+---- Phase 2.8.4b — Average vs. Weighted Gross Profit Margin ----
+
+
+with base_financials as (
+
+select 
+	order_id,
+	product_name,
+	quantity,
+	unit_price,
+	unit_cost,
+	discount_percent,
+	quantity * unit_price as gross_revenue,
+	(quantity * unit_price) * (discount_percent / 100) as discount_amount,
+	quantity * unit_cost as cogs
+from retail_sales_project.retail_sales
+
+),
+
+revenue_calculations as (
+
+select 
+	*, gross_revenue - discount_amount as net_revenue
+from base_financials
+	
+),
+
+
+all_calulations as (
+select 
+	*, 
+	net_revenue - cogs as gross_profit
+from revenue_calculations
+
+),
+
+margin_calculations as (
+
+select 
+	*,
+	gross_profit * 100.0 / nullif(net_revenue,0) as gross_profit_margin
+from all_calulations
+)
+
+select 
+	count(*) as total_records,
+	sum(gross_revenue) as total_gross_revenue,
+	sum(discount_amount) as total_discount_amount,
+	sum(net_revenue) as total_net_revenue,
+	sum(cogs) as total_cogs,
+	sum(gross_profit) as total_gross_profit,
+	avg(gross_profit_margin) as avg_transaction_margin,
+	sum(gross_profit) * 100 / nullif(sum(net_revenue),0) as weighted_gross_profit_margin,
+	avg(gross_profit_margin) - (sum(gross_profit) * 100 / nullif(sum(net_revenue),0)) as margin_difference
+from margin_calculations
+;
+
+-- Findings:
+-- Financial metrics were aggregated across 500 records.
+-- Total gross revenue: 244843.00.
+-- Total discount amount: 17466.85.
+-- Total net revenue: 227376.15.
+-- Total COGS: 152322.00.
+-- Total gross profit: 75054.15.
+-- Average transaction margin: 44.67%.
+-- Revenue-weighted gross profit margin: 33.01%.
+-- The difference between margin calculation methods
+-- is 11.66 percentage points.
+-- All calculated financial relationships reconcile.
+
+-- Business Implications:
+-- Average transaction margin exceeds the overall
+-- revenue-weighted gross profit margin.
+-- Using the arithmetic average as the overall margin
+-- KPI would overstate aggregate gross profitability.
+-- Revenue-weighted margins better represent overall
+-- financial performance.
+
+-- Recommended Actions:
+-- Use weighted gross profit margin as the primary
+-- profitability KPI in financial reporting.
+-- Retain these results as the pre-cleaning baseline.
+-- Quantify the financial impact of exact duplicates.
+-- Recalculate all financial metrics after cleaning.
+
+-- Limitations:
+-- Financial totals include five known exact duplicates.
+-- Operating expenses and taxes are excluded.
+-- Financial metrics have not been independently
+-- reconciled against external accounting records.
+-- Product-level contributions to the margin difference
+-- have not yet been quantified.
+
+
+---- Phase 2.8.5 — Financial Impact of Exact Duplicates ----
+
+with duplicate_cte as (
+	select 
+		*, 
+		row_number() over (
+		partition by 
+			order_id,
+			order_date, 
+			customer_id, 
+			product_name, 
+			product_category, 
+			quantity, 
+			unit_price, 
+			unit_cost, 
+			discount_percent,
+			payment_method,
+			store_location) as row_num
+	from retail_sales_project.retail_sales
+),
+
+
+base_financials as (
+
+select 
+	order_id,
+	product_name,
+	quantity,
+	unit_price,
+	unit_cost,
+	discount_percent,
+	quantity * unit_price as gross_revenue,
+	(quantity * unit_price) * (discount_percent / 100) as discount_amount,
+	quantity * unit_cost as cogs
+from duplicate_cte
+where row_num > 1
+),
+
+revenue_calculations as (
+
+select 
+	*, gross_revenue - discount_amount as net_revenue
+from base_financials
+	
+),
+
+
+all_calulations as (
+select 
+	*, 
+	net_revenue - cogs as gross_profit
+from revenue_calculations
+
+)
+
+
+select 
+	count(*) as total_duplicates,
+	sum(quantity) as duplicate_quantity,
+	sum(gross_revenue) as inflated_gross_revenue,
+	sum(discount_amount) as inflated_discount_amount,
+	sum(net_revenue) as inflated_net_revenue,
+	sum(cogs) as inflated_cogs,
+	sum(gross_profit) as inflated_gross_profit
+from all_calulations
+;
+
+-- Findings:
+-- Five additional exact duplicate records were identified.
+-- Duplicate records account for 18 additional units sold.
+-- Overstated gross revenue: 2264.00.
+-- Overstated discount amount: 257.40.
+-- Overstated net revenue: 2006.60.
+-- Overstated COGS: 1354.00.
+-- Overstated gross profit: 652.60.
+-- Net revenue is overstated by approximately 0.89%.
+-- Gross profit is overstated by approximately 0.88%.
+-- Financial calculations reconcile internally.
+
+-- Expected Post-Deduplication Results:
+-- Total records: 495.
+-- Gross revenue: 242579.00.
+-- Discount amount: 17209.45.
+-- Net revenue: 225369.55.
+-- COGS: 150968.00.
+-- Gross profit: 74401.55.
+
+-- Business Implications:
+-- Duplicate records inflate revenue, profitability,
+-- sales volume, and cost of goods sold.
+-- Unresolved duplicates may lead to inaccurate
+-- financial reporting and business decisions.
+-- Deduplication is financially justified under
+-- the assumed transaction grain.
+
+-- Recommended Actions:
+-- Remove five additional exact duplicate records
+-- during Phase 3.
+-- Recalculate financial metrics after deduplication.
+-- Reconcile cleaned financial totals against
+-- expected post-deduplication results.
+-- Preserve the original raw dataset.
+
+-- Limitations:
+-- Financial overstatement assumes the additional
+-- duplicates are erroneous ingestion records.
+-- No external accounting records are available.
+-- Post-deduplication totals remain projections
+-- until verified against the cleaned dataset.
+
+---- Phase 2.9 — Cross-Field Consistency Assessment -----
+--Objective: Identify inconsistencies in relationships between 
+--categorical and identifying fields that may not be apparent when assessing columns independently.
+
+---- Phase 2.9.1 — Product-to-Category Consistency ----
+
+
+select 
+	lower(trim(product_name)) as product_name, 
+	count(*) as total_records, 
+	count(distinct lower(trim(product_category))) as distinct_categories, 
+	string_agg(distinct lower(trim(product_category)), '|') as associated_categories
+from retail_sales_project.retail_sales
+group by lower(trim(product_name))
+order by lower(trim(product_name))
+;
+
+-- Findings:
+-- All 500 records were assessed for product-to-category
+-- consistency.
+-- 12 unique normalized products were identified.
+-- 4 unique normalized product categories were identified.
+-- All 12 products are associated with exactly one
+-- normalized product category.
+-- No conflicting product-category assignments were found.
+-- Product-category consistency rate: 100%.
+-- All grouped record counts reconcile to 500.
+
+-- Category Distribution:
+-- Electronics: 162 records, 4 products.
+-- Furniture: 142 records, 3 products.
+-- Office Supplies: 130 records, 3 products.
+-- Accessories: 66 records, 2 products.
+
+-- Business Implications:
+-- Product-category relationships are internally consistent.
+-- Formatting inconsistencies do not represent conflicting
+-- product classifications.
+-- Consistent relationships support reliable category-level
+-- reporting and dimensional data modeling.
+
+-- Recommended Actions:
+-- Standardize product names and categories in Phase 3.
+-- Retain existing product-category assignments.
+-- Revalidate relationships after data cleaning.
+-- Use validated relationships for future product dimensions.
+
+-- Limitations:
+-- Assessment includes five known exact duplicates.
+-- Assumes each product belongs to exactly one category.
+-- Category accuracy has not been independently verified
+-- against an external product catalog.
+
+---- Phase 2.9.2 — Identifier Validity ----
+
+select 
+	count(*) as total_records,
+	min(order_id) as min_order_id,
+	max(order_id) as max_order_id,
+	count(distinct order_id) as unique_order_ids,
+	count(*) filter (where order_id <=0 or order_id is null) as invalid_order_ids,
+	min(customer_id) as min_customer_id,
+	max(customer_id) as max_customer_id,
+	count(distinct customer_id) as unique_customer_ids,
+	count(*) filter (where customer_id <=0 or customer_id is null ) as invalid_customer_ids
+from retail_sales_project.retail_sales
+;
+
+
+-- Findings:
+-- All 500 records were assessed for identifier validity.
+-- Order IDs range from 1 to 495.
+-- 495 distinct order IDs were identified.
+-- No gaps exist within the observed order ID range.
+-- Five additional repeated order IDs reconcile with
+-- previously identified exact duplicates.
+-- Customer IDs range from 1001 to 1150.
+-- 146 distinct customer IDs were identified.
+-- Four possible customer IDs within the observed
+-- range are not represented.
+-- No zero, negative, or NULL identifiers were found.
+-- Identifier validity rate: 100%.
+
+-- Business Implications:
+-- All identifiers satisfy the defined validity rules.
+-- Repeated customer IDs are consistent with customers
+-- making multiple purchases.
+-- Valid identifiers support future relational
+-- and dimensional data modeling.
+
+-- Recommended Actions:
+-- Retain existing identifier values.
+-- Resolve exact duplicate records during Phase 3.
+-- Revalidate order ID uniqueness after deduplication.
+-- Consider primary key and positive-value constraints
+-- for the cleaned dataset.
+
+-- Limitations:
+-- Positive integer identifiers are an assumed
+-- business requirement.
+-- No external customer master table is available
+-- to verify referential integrity.
+-- Unrepresented customer IDs do not establish
+-- missing customer or transaction records.
+	
+---- Phase 2.9.3 — Customer Purchasing and Location Consistency ----
+
+select 
+	customer_id,
+	count(*) as total_records,
+	count(distinct order_id) as unique_orders,
+	count(distinct lower(trim(product_name))) as distinct_products,
+	count(distinct lower(trim(store_location))) as distinct_locations,
+	string_agg(distinct lower(trim(store_location)),'|') as associated_locations,
+	MIN(order_date) AS first_purchase_date,
+	MAX(order_date) AS last_purchase_date
+from retail_sales_project.retail_sales
+group by customer_id
+order by  unique_orders DESC, customer_id asc
+;
+
+-- Findings:
+-- Reviewed the top 10 customers by distinct order count.
+-- Customer 1012 has the highest purchasing frequency
+-- with 9 distinct orders across 3 store locations.
+-- All 10 sampled customers purchased from multiple
+-- store locations.
+-- 5 sampled customers purchased from all 4 locations.
+-- No duplicate-related order inflation was observed
+-- among the 10 sampled customers.
+-- All sampled product counts, location counts,
+-- and purchase date ranges are internally consistent.
+
+-- Business Implications:
+-- Customers may purchase from multiple store locations.
+-- Store location should be treated as a transaction-level
+-- attribute rather than a fixed customer attribute.
+-- Distinct order counts support accurate measurement
+-- of customer purchasing frequency.
+
+-- Recommended Actions:
+-- Retain customer-to-location relationships.
+-- Summarize and validate the entire customer population.
+-- Preserve distinct order counting until deduplication.
+
+-- Limitations:
+-- Findings are based on the top 10 customers.
+-- Sample is not representative of all 146 customers.
+-- Purchase dates represent observed 2025 activity,
+-- not lifetime customer purchasing history.
+
+---- Phase 2.9.3b — Customer Population Summary ----
+
+with customer_summary as (
+select 
+	customer_id,
+	count(*) as total_records,
+	count(distinct order_id) as unique_orders,
+	count(distinct lower(trim(product_name))) as distinct_products,
+	count(distinct lower(trim(store_location))) as distinct_locations,
+	string_agg(distinct lower(trim(store_location)),'|') as associated_locations,
+	MIN(order_date) AS first_purchase_date,
+	MAX(order_date) AS last_purchase_date
+from retail_sales_project.retail_sales
+group by customer_id
+
+)
+
+select
+	count(customer_id) as total_customers,
+	sum(total_records) as total_records,
+	SUM(unique_orders) AS total_orders,
+	sum(total_records) - sum(unique_orders) as duplicate_orders,
+	min(unique_orders) as min_orders,
+	max(unique_orders) as max_orders,
+	round(avg(unique_orders),2) as avg_orders,
+	count(*) filter (where unique_orders = 1) as single_purchase_customers,
+	count(*) filter (where unique_orders > 1) as repeat_customers,
+	round((count(*) filter (where unique_orders > 1)) * 100.0 / (NULLIF(COUNT(*), 0)),2) as repeat_customer_percentage,
+	count(*) filter (where distinct_locations = 1) as single_location_customers,
+	count(*) filter (where distinct_locations > 1) as multi_location_customers,
+	round((count(*) filter (where distinct_locations > 1)) * 100.0 / (NULLIF(COUNT(*), 0)),2) as multi_location_percentage,
+	count(*) filter (where distinct_locations = 4) as all_location_customers,
+	count(*) filter (where distinct_products > unique_orders) as invalid_product_counts,
+	count(*) filter (where distinct_locations > unique_orders) as invalid_location_counts,
+	count (*) filter (where first_purchase_date > last_purchase_date) as invalid_dates
+from customer_summary
+	
+	
+	
+-- Findings:
+-- All 146 unique customers were assessed.
+-- Customer-level totals reconcile to 500 raw records
+-- and 495 distinct orders.
+-- Five additional duplicate records were identified.
+-- Minimum orders per customer: 1.
+-- Maximum orders per customer: 9.
+-- Average orders per customer: 3.39.
+-- Single-purchase customers: 19.
+-- Repeat customers: 127.
+-- Repeat customer percentage: 86.99%.
+-- Single-location customers: 30.
+-- Multi-location customers: 116.
+-- Multi-location customer percentage: 79.45%.
+-- Customers purchasing at all four locations: 18.
+-- No invalid product counts were identified.
+-- No invalid location counts were identified.
+-- No invalid purchase date ranges were identified.
+
+-- Business Implications:
+-- Most observed customers made multiple purchases.
+-- Customers frequently purchase across store locations.
+-- Store location should remain a transaction-level
+-- attribute rather than a fixed customer attribute.
+-- Distinct order counts prevent known duplicates
+-- from inflating customer purchasing frequency.
+
+-- Recommended Actions:
+-- Retain existing customer-to-location relationships.
+-- Retain existing customer identifier values.
+-- Resolve exact duplicates during Phase 3.
+-- Revalidate customer metrics after data cleaning.
+-- Use customer-level metrics for future segmentation
+-- and purchasing behavior analysis.
+
+-- Limitations:
+-- Assessment is limited to observed 2025 transactions.
+-- Repeat purchase percentage does not establish
+-- a formal customer retention rate.
+-- No external customer master table is available.
+-- Validation assumes single-product order granularity.
+-- Purchase date range validation is derived from
+-- minimum and maximum aggregation functions.
+			
+	
+
