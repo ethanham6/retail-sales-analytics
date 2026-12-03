@@ -762,6 +762,8 @@ FROM retail_sales_project.retail_sales_cleaned
 
 -- View validation: 495 rows, 495 distinct order IDs, and 146 distinct customers.
 
+---- cleaned view financial validation ----
+
 with cleaned_calculations as (
 select 
 	(quantity * unit_price) as gross_revenue,
@@ -771,7 +773,6 @@ from retail_sales_project.retail_sales_cleaned
 	
 )
 
----- cleaned view financial validation ----
 
 select 
 	ROUND(SUM(gross_revenue - discount_amount), 2) AS total_net_revenue,
